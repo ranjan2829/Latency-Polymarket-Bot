@@ -1,28 +1,27 @@
-//! Polymarket WebSocket - ULTRA LOW LATENCY
-//! Tracks BEST ASK (cost to buy) for arbitrage detection
+//! Polymarket WebSocket - ONLY price_changes, NO orderbook
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{error, info, warn};
 
 const WS_URL: &str = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
 
-#[derive(Debug, Deserialize)]
-struct WsLevel {
+/// Price change event - ONLY THIS
+#[derive(Deserialize)]
+struct PriceChangeEvent {
+    asset_id: String,
     price: String,
     size: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct WsBook {
-    asset_id: Option<String>,
-    bids: Option<Vec<WsLevel>>,
-    asks: Option<Vec<WsLevel>>,
+#[derive(Deserialize)]
+struct PriceChangesMessage {
+    price_changes: Vec<PriceChangeEvent>,
 }
 
 #[derive(Serialize)]
@@ -32,17 +31,15 @@ struct SubMsg {
     t: String,
 }
 
-/// Price update with both bid and ask
 #[derive(Clone)]
 pub struct PriceUpdate {
-    pub bid_price: f64,
-    pub bid_size: f64,
-    pub ask_price: f64,
-    pub ask_size: f64,
+    pub price: f64,
+    pub size: f64,
     pub token_id: String,
 }
 
 type Callback = Arc<dyn Fn(PriceUpdate) + Send + Sync>;
+type PriceState = Arc<RwLock<HashMap<String, (f64, f64)>>>;
 
 pub struct PolymarketWS {
     subs: HashMap<String, Callback>,
@@ -70,6 +67,7 @@ impl PolymarketWS {
 
         let tokens: Vec<String> = self.subs.keys().cloned().collect();
         let callbacks: HashMap<String, Callback> = self.subs.clone();
+        let state: PriceState = Arc::new(RwLock::new(HashMap::new()));
 
         if tokens.is_empty() {
             return Ok(());
@@ -79,7 +77,7 @@ impl PolymarketWS {
 
         tokio::spawn(async move {
             loop {
-                match run_loop(&callbacks, &tokens, &mut stop_rx).await {
+                match run_loop(&callbacks, &tokens, &state, &mut stop_rx).await {
                     Ok(true) => break,
                     Ok(false) => {
                         warn!("Reconnecting in 1s...");
@@ -112,6 +110,7 @@ impl Default for PolymarketWS {
 async fn run_loop(
     callbacks: &HashMap<String, Callback>,
     tokens: &[String],
+    state: &PriceState,
     stop_rx: &mut mpsc::Receiver<()>,
 ) -> Result<bool> {
     let (ws, _) = connect_async(WS_URL).await.context("Connect failed")?;
@@ -136,7 +135,7 @@ async fn run_loop(
                 match msg {
                     Some(Ok(Message::Text(txt))) => {
                         if txt.as_str() != "PONG" {
-                            process_fast(&txt, callbacks);
+                            process(&txt, callbacks, state);
                         }
                     }
                     Some(Ok(Message::Ping(d))) => { let _ = tx.send(Message::Pong(d)).await; }
@@ -152,49 +151,37 @@ async fn run_loop(
     }
 }
 
-#[inline(always)]
-fn process_fast(txt: &str, callbacks: &HashMap<String, Callback>) {
-    if let Ok(books) = serde_json::from_str::<Vec<WsBook>>(txt) {
-        for b in books {
-            handle_book(b, callbacks);
+fn process(txt: &str, callbacks: &HashMap<String, Callback>, state: &PriceState) {
+    // ONLY process price_changes - ignore everything else
+    if let Ok(price_changes) = serde_json::from_str::<PriceChangesMessage>(txt) {
+        for change in price_changes.price_changes {
+            handle_price_change(change, callbacks, state);
         }
-        return;
-    }
-    
-    if let Ok(b) = serde_json::from_str::<WsBook>(txt) {
-        handle_book(b, callbacks);
     }
 }
 
 #[inline(always)]
-fn handle_book(b: WsBook, callbacks: &HashMap<String, Callback>) {
-    let Some(id) = b.asset_id else { return };
-    let Some(cb) = callbacks.get(&id) else { return };
+fn handle_price_change(
+    pc: PriceChangeEvent,
+    callbacks: &HashMap<String, Callback>,
+    state: &PriceState,
+) {
+    let Some(cb) = callbacks.get(&pc.asset_id) else { return };
     
-    // Get best bid (highest buy price)
-    let (bid_price, bid_size) = b.bids
-        .as_ref()
-        .and_then(|bids| bids.first())
-        .map(|l| (fast_parse(&l.price), fast_parse(&l.size)))
-        .unwrap_or((0.0, 0.0));
-    
-    // Get best ask (lowest sell price) - THIS IS COST TO BUY
-    let (ask_price, ask_size) = b.asks
-        .as_ref()
-        .and_then(|asks| asks.first())
-        .map(|l| (fast_parse(&l.price), fast_parse(&l.size)))
-        .unwrap_or((1.0, 0.0)); // Default to 1.0 if no asks
-    
-    cb(PriceUpdate {
-        bid_price,
-        bid_size,
-        ask_price,
-        ask_size,
-        token_id: id,
-    });
-}
-
-#[inline(always)]
-fn fast_parse(s: &str) -> f64 {
-    s.parse().unwrap_or(0.0)
+    if let (Ok(price), Ok(size)) = (pc.price.parse::<f64>(), pc.size.parse::<f64>()) {
+        if price > 0.0 && price <= 1.0 {
+            // Update state
+            {
+                let mut s = state.write().unwrap();
+                s.insert(pc.asset_id.clone(), (price, size));
+            }
+            
+            // Callback
+            cb(PriceUpdate {
+                price,
+                size,
+                token_id: pc.asset_id,
+            });
+        }
+    }
 }

@@ -1,10 +1,10 @@
-//! Polymarket REST API client - finds LIVE markets
+//! Polymarket REST API client - finds LIVE markets by timestamp
 
 use anyhow::{Context, Result};
-use chrono::{FixedOffset, Utc};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tracing::{debug, info, warn};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::{info, warn};
 
 const GAMMA_API_URL: &str = "https://gamma-api.polymarket.com";
 
@@ -52,36 +52,26 @@ impl Polymarket {
         Ok(Self { client })
     }
 
-    /// Get current ET timestamp
-    fn get_et_now() -> i64 {
-        let et = FixedOffset::west_opt(5 * 3600).unwrap();
-        Utc::now().with_timezone(&et).timestamp()
+    /// Get current Unix timestamp
+    #[inline(always)]
+    fn now_ts() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
     }
 
-    /// Get interval timestamps for 15m - starting from current, going forward
-    fn get_intervals_15m(count: usize) -> Vec<i64> {
-        let now = Self::get_et_now();
-        let duration = 900i64; // 15 minutes
-        let current = (now / duration) * duration;
-        
-        (0..count as i64)
-            .map(|i| current + (i * duration))
-            .collect()
+    /// Get the current 15-min interval timestamp
+    #[inline(always)]
+    fn current_15min_ts() -> i64 {
+        let now = Self::now_ts();
+        (now / 900) * 900
     }
 
     /// Generate market slug for 15-min BTC market
+    #[inline(always)]
     fn make_slug(ts: i64) -> String {
         format!("btc-updown-15m-{}", ts)
-    }
-
-    /// Check if a timestamp represents a currently LIVE market
-    /// Market is live if: ts <= now < ts + 900
-    fn is_market_live(market_ts: i64) -> bool {
-        let now = Self::get_et_now();
-        let end_ts = market_ts + 900; // Market ends 15 min after start
-        
-        // Market is live if we're within its time window
-        now >= market_ts && now < end_ts
     }
 
     /// Fetch market by exact slug
@@ -107,49 +97,39 @@ impl Polymarket {
 
     /// Find the CURRENT LIVE 15-minute BTC market
     pub async fn get_15min_market(&self) -> Result<Option<Market>> {
+        let now = Self::now_ts();
+        let current_bucket = Self::current_15min_ts();
+        
         info!("🔍 Searching for LIVE 15-min BTC market...");
-        
-        let intervals = Self::get_intervals_15m(6);
-        let now = Self::get_et_now();
-        
-        debug!("Current ET timestamp: {}", now);
-        
-        for ts in intervals {
+        info!("   Current Unix timestamp: {}", now);
+        info!("   Current 15m bucket: {}", current_bucket);
+
+        // Check current interval and next few upcoming ones
+        for i in 0i64..6 {
+            let ts = current_bucket + (i * 900);
             let slug = Self::make_slug(ts);
-            let is_live = Self::is_market_live(ts);
+            let market_end = ts + 900;
             
-            debug!("Checking {} (ts={}, live={})", slug, ts, is_live);
+            // Is this market currently LIVE? (now is within [ts, ts+900))
+            let is_live = now >= ts && now < market_end;
             
-            // Only fetch if this timestamp represents a potentially live market
-            // (current interval or next upcoming)
             if let Ok(Some(market)) = self.get_market_by_slug(&slug).await {
-                let has_tokens = market.clob_token_ids.is_some();
-                let has_condition = market.condition_id.is_some();
-                
-                if has_tokens && has_condition {
-                    if is_live {
-                        info!("✅ LIVE: {}", market.question.as_deref().unwrap_or(&slug));
-                        return Ok(Some(market));
-                    } else {
-                        // Check if it's an upcoming market (starts in future)
-                        let starts_in = ts - now;
-                        if starts_in > 0 && starts_in <= 900 {
-                            info!("⏳ UPCOMING (starts in {}s): {}", starts_in, market.question.as_deref().unwrap_or(&slug));
-                            return Ok(Some(market));
-                        }
-                    }
+                if market.clob_token_ids.is_some() && market.condition_id.is_some() && is_live {
+                    let ends_in = market_end - now;
+                    info!("✅ LIVE: {} (ends in {}s)", 
+                          market.question.as_deref().unwrap_or(&slug), ends_in);
+                    return Ok(Some(market));
                 }
             }
         }
 
-        warn!("❌ No live 15-min BTC market found");
-        warn!("   Markets may not be running at this time");
-        
-        // Print what we tried
-        for ts in Self::get_intervals_15m(3) {
-            let slug = Self::make_slug(ts);
-            let is_live = Self::is_market_live(ts);
-            warn!("   Tried: {} (live={})", slug, is_live);
+        // If no live market found, show what we tried
+        warn!("❌ No live 15-min BTC market found!");
+        warn!("   Tried timestamps:");
+        for i in 0i64..3 {
+            let ts = current_bucket + (i * 900);
+            let is_live = now >= ts && now < (ts + 900);
+            warn!("   - {} (live={})", Self::make_slug(ts), is_live);
         }
         
         Ok(None)
