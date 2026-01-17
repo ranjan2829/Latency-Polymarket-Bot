@@ -100,7 +100,7 @@ impl Polymarket {
         let now = Self::now_ts();
         let current_bucket = Self::current_15min_ts();
         
-        info!("🔍 Searching for LIVE 15-min BTC market...");
+        info!(" Searching for LIVE 15-min BTC market...");
         info!("   Current Unix timestamp: {}", now);
         info!("   Current 15m bucket: {}", current_bucket);
 
@@ -116,7 +116,7 @@ impl Polymarket {
             if let Ok(Some(market)) = self.get_market_by_slug(&slug).await {
                 if market.clob_token_ids.is_some() && market.condition_id.is_some() && is_live {
                     let ends_in = market_end - now;
-                    info!("✅ LIVE: {} (ends in {}s)", 
+                    info!(" LIVE: {} (ends in {}s)", 
                           market.question.as_deref().unwrap_or(&slug), ends_in);
                     return Ok(Some(market));
                 }
@@ -124,7 +124,7 @@ impl Polymarket {
         }
 
         // If no live market found, show what we tried
-        warn!("❌ No live 15-min BTC market found!");
+        warn!(" No live 15-min BTC market found!");
         warn!("   Tried timestamps:");
         for i in 0i64..3 {
             let ts = current_bucket + (i * 900);

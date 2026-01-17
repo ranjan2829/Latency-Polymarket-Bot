@@ -73,7 +73,7 @@ impl PolymarketWS {
             return Ok(());
         }
 
-        info!("🔌 Connecting to WebSocket...");
+        info!(" Connecting to WebSocket...");
 
         tokio::spawn(async move {
             loop {
@@ -116,14 +116,14 @@ async fn run_loop(
     let (ws, _) = connect_async(WS_URL).await.context("Connect failed")?;
     let (mut tx, mut rx) = ws.split();
 
-    info!("✅ WebSocket connected");
+    info!(" WebSocket connected");
 
     let msg = serde_json::to_string(&SubMsg {
         assets_ids: tokens.to_vec(),
         t: "market".into(),
     })?;
     tx.send(Message::Text(msg.into())).await?;
-    info!("📡 Subscribed to {} tokens", tokens.len());
+    info!(" Subscribed to {} tokens", tokens.len());
 
     let mut ping = tokio::time::interval(tokio::time::Duration::from_secs(10));
 
