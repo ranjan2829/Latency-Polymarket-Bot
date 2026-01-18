@@ -1,5 +1,3 @@
-//! Polymarket WebSocket - ONLY price_changes, NO orderbook
-
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -11,7 +9,6 @@ use tracing::{error, info, warn};
 
 const WS_URL: &str = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
 
-/// Price change event - ONLY THIS
 #[derive(Deserialize)]
 struct PriceChangeEvent {
     asset_id: String,

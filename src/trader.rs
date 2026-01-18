@@ -500,19 +500,14 @@ impl Trader {
         info!(" Request signatureTypes={:?} (should all be {})", sig_types, self.signature_type);
         
         if let Some(first_order) = post_orders.first() {
-            info!(" API Key verification:");
-            info!("   owner field: {}...{} (len={})", 
-                  &first_order.owner[..10.min(first_order.owner.len())],
-                  &first_order.owner[first_order.owner.len().saturating_sub(4)..],
-                  first_order.owner.len());
-            info!("   POLY_API_KEY header: {}...{} (len={})",
-                  &self.api_key[..10.min(self.api_key.len())],
-                  &self.api_key[self.api_key.len().saturating_sub(4)..],
-                  self.api_key.len());
+            error!(" API Key verification:");
+            error!("   owner field in body: {} (len={})", first_order.owner, first_order.owner.len());
+            error!("   POLY_API_KEY from env: {} (len={})", self.api_key, self.api_key.len());
             if first_order.owner != self.api_key {
                 error!(" CRITICAL: owner field ({}) doesn't match POLY_API_KEY ({})!", 
-                       &first_order.owner[..20.min(first_order.owner.len())],
-                       &self.api_key[..20.min(self.api_key.len())]);
+                       first_order.owner, self.api_key);
+            } else {
+                error!(" OK: owner field matches API key");
             }
         }
         
