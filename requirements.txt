@@ -1,0 +1,16 @@
+# Hyperliquid Agno Toolkit Dependencies
+
+# Core SDK
+hyperliquid-python-sdk>=0.15.0
+
+# Ethereum account handling
+eth-account>=0.10.0
+
+# Agno framework
+agno>=0.1.0
+
+# OpenAI for AI agents
+openai>=1.0.0
+
+# Environment variable loading
+python-dotenv>=1.0.0
